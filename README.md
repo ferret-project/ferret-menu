@@ -13,7 +13,9 @@ doing, ask about your things, and add new ones by dropping their photos and rece
 - **Ask Ferret**: "how often should I descale the kettle?" answered from your things and their manuals, with where
   the answer came from (when your Ferret has an AI model).
 - **Add**: a name and a place, plus any photos, receipts or manuals: drop files on the paw, on the Add screen, or on
-  a thing in the search results to add them to it. Everything else is filled in in Ferret.
+  a thing in the search results to add them to it. Everything else is filled in in Ferret. Leave the name empty and
+  the files go to Ferret's **Inbox** instead, where Ferret reads them first and you add the thing from what it read
+  (when your Ferret reads photos, 2026.11.31 or newer).
 
 Things open in your browser, in Ferret itself, where your own sign-in is. ⌘1, ⌘2… switch between the screens.
 

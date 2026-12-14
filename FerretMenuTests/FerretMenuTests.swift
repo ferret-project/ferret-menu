@@ -247,6 +247,67 @@ final class MemoryStore: SessionKeeping, @unchecked Sendable {
         #expect(form.contains("Content-Type: image/jpeg"))
     }
 
+    static let inboxEntry = #"{"id":"e","kind":"shared","status":"empty","files":[],"proposal":null,"matches":[],"note":null,"link":null,"createdAt":"2026-12-13T10:00:00.000Z"}"#
+
+    @Test func filesWithNoNameGoToTheInboxToBeReadFirst() async throws {
+        StubServer.routes["GET /api/v1/me"] = (200, #"{"user":{"id":"u","name":"Sam","email":"s@example.com"},"activeHouseholdId":"h","household":{"id":"h","name":"Home","role":"member","readOnly":false},"features":{"photoAi":true}}"#)
+        StubServer.routes["POST /api/v1/inbox"] = (201, Self.inboxEntry)
+        StubServer.routes["POST /api/v1/inbox/e/files"] = (201, #"{"id":"a","itemId":null,"kind":"photo","filename":"drill.jpg"}"#)
+        StubServer.routes["GET /api/v1/inbox/count"] = (200, #"{"count":4}"#)
+        let (model, _, _) = model()
+        model.start()
+        await settle(model)
+        #expect(model.inboxReads)
+        let photo = FileManager.default.temporaryDirectory.appending(path: "drill-\(UUID().uuidString).jpg")
+        let manual = FileManager.default.temporaryDirectory.appending(path: "manual-\(UUID().uuidString).pdf")
+        try Data([0xFF, 0xD8, 0xFF]).write(to: photo)
+        try Data("%PDF-1.4".utf8).write(to: manual)
+        defer { for f in [photo, manual] { try? FileManager.default.removeItem(at: f) } }
+        let failed = try await model.sendToInbox(placeId: "g", files: [PickedFile(url: photo), PickedFile(url: manual)])
+        #expect(failed.isEmpty)
+        // One entry for both, nothing made: a photo and a manual are "shared", with the place for what it becomes.
+        #expect(!StubServer.seen.contains { $0.method == "POST" && $0.path == "/api/v1/items" })
+        let start = try #require(StubServer.seen.first { $0.method == "POST" && $0.path == "/api/v1/inbox" })
+        let sent = try JSONSerialization.jsonObject(with: start.body ?? Data()) as? [String: Any]
+        #expect(sent?["kind"] as? String == "shared")
+        #expect(sent?["locationId"] as? String == "g")
+        let uploads = StubServer.seen.filter { $0.path == "/api/v1/inbox/e/files" }.map { String(decoding: $0.body ?? Data(), as: UTF8.self) }
+        #expect(uploads.count == 2)
+        #expect(uploads[1].contains("name=\"kind\"\r\n\r\ndocument"))
+        #expect(model.inboxWaiting == 4)
+    }
+
+    @Test func noVisionModelNoInbox() async {
+        let (model, _, _) = model()
+        model.start()
+        await settle(model)
+        #expect(!model.inboxReads) // the default stub's server reads words, not photos
+    }
+
+    @Test func anOlderFerretSaysToTypeAName() async throws {
+        let (model, _, _) = model()
+        model.start()
+        await settle(model)
+        let photo = FileManager.default.temporaryDirectory.appending(path: "drill-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8, 0xFF]).write(to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+        await #expect(throws: AppModel.InboxMissing.self) { try await model.sendToInbox(placeId: nil, files: [PickedFile(url: photo)]) }
+    }
+
+    @Test func anEntryWithNoFileIsDiscarded() async throws {
+        StubServer.routes["POST /api/v1/inbox"] = (201, Self.inboxEntry)
+        StubServer.routes["POST /api/v1/inbox/e/files"] = (415, #"{"error":{"code":"unsupported","message":"Ferret can't keep that kind of file"}}"#)
+        StubServer.routes["DELETE /api/v1/inbox/e"] = (204, "")
+        let (model, _, _) = model()
+        model.start()
+        await settle(model)
+        let file = FileManager.default.temporaryDirectory.appending(path: "x-\(UUID().uuidString).exe")
+        try Data([0]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        await #expect(throws: AppModel.InboxNotSent.self) { try await model.sendToInbox(placeId: nil, files: [PickedFile(url: file)]) }
+        #expect(StubServer.seen.contains { $0.method == "DELETE" && $0.path == "/api/v1/inbox/e" })
+    }
+
     @Test func aFileThatFailsIsReported() async throws {
         StubServer.routes["POST /api/v1/items/new/attachments"] = (415, #"{"error":{"code":"unsupported","message":"Ferret can't keep that kind of file"}}"#)
         let (model, _, _) = model()

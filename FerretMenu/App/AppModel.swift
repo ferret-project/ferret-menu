@@ -260,6 +260,53 @@ final class AppModel {
         return (item, failed)
     }
 
+    /// Whether files added without a name go to Ferret's Inbox to be read first: only when the server reads photos
+    /// (without the vision model there'd be nothing to read, so a name is needed, as on Ferret's own Add).
+    var inboxReads: Bool { me?.features?.photoAi == true }
+
+    /// How many entries wait in Ferret's Inbox (nil: not known, or a Ferret older than its Inbox).
+    private(set) var inboxWaiting: Int?
+
+    func refreshInboxCount() async {
+        guard let client else { return }
+        inboxWaiting = try? await client.inboxCount()
+    }
+
+    /// Sends files to Ferret's Inbox as one entry, to be read before anything is added (Ferret 2026.11.31 and newer).
+    /// Returns the files that didn't go up; none going up discards the entry.
+    func sendToInbox(placeId: String?, files: [PickedFile]) async throws -> [String] {
+        guard let client else { throw FerretError.signedOut }
+        let entry: InboxEntry
+        do {
+            entry = try await client.startInbox(InboxStart(kind: InboxStart.kind(forFileKinds: files.map(\.kind)), locationId: placeId))
+        } catch let error as FerretError where error.isNotFound {
+            throw InboxMissing()
+        }
+        var failed: [String] = []
+        for file in files {
+            do {
+                _ = try await client.addFile(toInbox: entry.id, fileAt: file.url, filename: file.name, contentType: file.contentType, kind: file.kind)
+            } catch {
+                failed.append("\(file.name): \(Self.describe(error))")
+            }
+        }
+        if failed.count == files.count {
+            try? await client.discardInbox(entry.id)
+            throw InboxNotSent(reasons: failed)
+        }
+        await refreshInboxCount()
+        return failed
+    }
+
+    struct InboxMissing: LocalizedError {
+        var errorDescription: String? { String(localized: "This Ferret is older than its Inbox (2026.11.31). Type a name to add it.") }
+    }
+
+    struct InboxNotSent: LocalizedError {
+        let reasons: [String]
+        var errorDescription: String? { String(localized: "None of the files went up:") + "\n" + reasons.joined(separator: "\n") }
+    }
+
     /// Adds files to a thing that's already in Ferret. Returns the names of the ones that didn't go up, with why.
     func upload(_ files: [PickedFile], to itemId: String) async -> [String] {
         guard let client else { return files.map(\.name) }

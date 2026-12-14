@@ -377,8 +377,14 @@ struct AddScreen: View {
     @State private var quantity = 1
     @State private var adding = false
     @State private var added: Item?
+    /// Files sent to the Inbox (how many).
+    @State private var sentToInbox: Int?
     @State private var dropping = false
     @FocusState private var focused: Bool
+
+    private var typedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// No name, but files, on a Ferret that reads them: they go to its Inbox to be read first.
+    private var goesToInbox: Bool { typedName.isEmpty && !model.staged.isEmpty && model.inboxReads }
 
     var body: some View {
         if let added {
@@ -391,6 +397,22 @@ struct AddScreen: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
+        } else if let sentToInbox {
+            VStack(spacing: 12) {
+                Image(systemName: "tray.and.arrow.down.fill").font(.largeTitle).foregroundStyle(.tint)
+                Text(sentToInbox == 1 ? "Sent to Ferret’s Inbox" : "Sent \(sentToInbox) files to Ferret’s Inbox").font(.headline)
+                Text("Ferret reads them first. Add the thing from its Inbox once it’s ready.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                HStack {
+                    Button("Open Inbox") { model.open(inboxRoute) }
+                    Button("Add Another") { reset() }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
             .padding(.vertical, 40)
         } else {
             form
@@ -408,6 +430,7 @@ struct AddScreen: View {
             Stepper(value: $quantity, in: 1 ... 9999) {
                 Text("How many: \(quantity)")
             }
+            .disabled(goesToInbox)
             dropZone
             if !model.staged.isEmpty {
                 FittedScroll(tallest: 110) {
@@ -429,13 +452,28 @@ struct AddScreen: View {
                 }
             }
             HStack {
-                Text("Add more details in Ferret afterwards.").font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if goesToInbox {
+                        Text("No name: Ferret reads them in its Inbox first.")
+                    } else if model.inboxReads && typedName.isEmpty {
+                        Text("Type a name, or drop files and Ferret reads them first.")
+                    } else {
+                        Text("Add more details in Ferret afterwards.")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Spacer()
                 Button(action: add) {
-                    if adding { ProgressView().controlSize(.small) } else { Text("Add") }
+                    if adding { ProgressView().controlSize(.small) } else { Text(goesToInbox ? "Send to Inbox" : "Add") }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || adding)
+                .disabled((typedName.isEmpty && !goesToInbox) || adding)
+            }
+            if let waiting = model.inboxWaiting, waiting > 0 {
+                Button(waiting == 1 ? "1 waiting in Ferret’s Inbox" : "\(waiting) waiting in Ferret’s Inbox") { model.open(inboxRoute) }
+                    .buttonStyle(.link)
+                    .font(.caption)
             }
         }
         .padding(12)
@@ -443,6 +481,7 @@ struct AddScreen: View {
             focused = true
             model.holdOpen = false
         }
+        .task { await model.refreshInboxCount() }
     }
 
     private var dropZone: some View {
@@ -482,9 +521,26 @@ struct AddScreen: View {
     }
 
     private func add() {
-        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !adding else { return }
+        let text = typedName
+        guard !adding, !text.isEmpty || goesToInbox else { return }
         adding = true
+        if text.isEmpty {
+            let files = model.staged
+            Task {
+                defer { adding = false }
+                do {
+                    let failed = try await model.sendToInbox(placeId: placeId, files: files)
+                    model.staged = []
+                    sentToInbox = files.count - failed.count
+                    if !failed.isEmpty {
+                        model.message = String(localized: "Sent, but some files didn't go up:") + "\n" + failed.joined(separator: "\n")
+                    }
+                } catch {
+                    model.show(error)
+                }
+            }
+            return
+        }
         Task {
             defer { adding = false }
             do {
@@ -502,6 +558,7 @@ struct AddScreen: View {
 
     private func reset() {
         added = nil
+        sentToInbox = nil
         name = ""
         quantity = 1
         focused = true

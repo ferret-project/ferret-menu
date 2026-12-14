@@ -29,7 +29,7 @@ packages:
     from: 2.10.1
   FerretKit:
     url: https://github.com/ferret-project/ferret-kit
-    from: 0.1.0
+    from: 0.2.0
 targets:
   FerretMenu:
     type: application
