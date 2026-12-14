@@ -26,7 +26,7 @@ settings:
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    from: 2.10.1
+    from: 2.11.0
   FerretKit:
     url: https://github.com/ferret-project/ferret-kit
     from: 0.2.0
